@@ -1,0 +1,25 @@
+# Ambiente virtual
+.venv/
+venv/
+env/
+
+# Cache do Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyc
+
+# Variáveis de ambiente (importante!)
+.env
+.env.local
+
+# Arquivos do sistema
+.DS_Store
+Thumbs.db
+
+# VS Code / editores
+.vscode/
+.idea/
+
+# Streamlit
+.streamlit/secrets.toml
