@@ -196,7 +196,7 @@ def resumo():
         lembretes = conn.execute(
             text("SELECT COUNT(*) FROM lembretes WHERE status = 'Pendente'")
         ).scalar()
-    return int(total), float(gasto_mes), float(gasto_ano), int(lembretes)
+    return int(total or 0), float(gasto_mes or 0), float(gasto_ano or 0), int(lembretes or 0)
 
 
 @st.cache_data(ttl=60)
@@ -804,28 +804,47 @@ def pagina_pecas():
             mapa_pecas = {p["id"]: p for p in pecas}
             with st.form("form_vinculo_peca", clear_on_submit=True):
                 c1, c2 = st.columns(2)
-                manut_id = c1.selectbox("Manutenção", list(mapa_manut.keys()),
-                                        format_func=lambda i: rotulo_manutencao(mapa_manut[i]))
-                peca_id = c1.selectbox("Peça", list(mapa_pecas.keys()),
-                                       format_func=lambda i: mapa_pecas[i]["nome"])
-                quantidade = c2.number_input("Quantidade", min_value=0.5, value=1.0, step=1.0)
-                valor_unit = c2.number_input("Valor unitário (R$)", min_value=0.0,
-                                             value=0.0, step=5.0)
-                salvar = st.form_submit_button("Vincular peça", type="primary")
+                manut_id = c1.selectbox(
+                    "Manutenção",
+                    list(mapa_manut.keys()),
+                    format_func=lambda i: rotulo_manutencao(mapa_manut[i]),
+                )
+                peca_id = c2.selectbox(
+                    "Peça",
+                    list(mapa_pecas.keys()),
+                    format_func=lambda i: (
+                        f"{mapa_pecas[i]['nome']}"
+                        + (
+                            f" ({mapa_pecas[i]['marca']})"
+                            if mapa_pecas[i].get("marca")
+                            else ""
+                        )
+                    ),
+                )
+                quantidade = c1.number_input(
+                    "Quantidade", min_value=0.01, value=1.0, step=1.0
+                )
+                valor_unitario = c2.number_input(
+                    "Valor unitário (R$)", min_value=0.0, value=0.0, step=5.0
+                )
+                vincular = st.form_submit_button("Vincular peça", type="primary")
 
-            if salvar:
+            if vincular:
                 try:
                     with conectar().begin() as conn:
-                        conn.execute(text("""
-                            INSERT INTO manutencao_pecas
-                            (manutencao_id, peca_id, quantidade, valor_unitario)
-                            VALUES (:manut, :peca, :qtd, :valor)
-                        """), {
-                            "manut": manut_id,
-                            "peca": peca_id,
-                            "qtd": quantidade,
-                            "valor": valor_unit,
-                        })
+                        conn.execute(
+                            text("""
+                                INSERT INTO manutencao_pecas
+                                (manutencao_id, peca_id, quantidade, valor_unitario)
+                                VALUES (:mid, :pid, :qtd, :vu)
+                            """),
+                            {
+                                "mid": manut_id,
+                                "pid": peca_id,
+                                "qtd": quantidade,
+                                "vu": valor_unitario,
+                            },
+                        )
                     st.cache_data.clear()
                     st.success("Peça vinculada à manutenção!")
                 except Exception as erro:
@@ -833,79 +852,36 @@ def pagina_pecas():
                     st.code(str(erro))
 
     with aba3:
-        df = buscar_pecas_usadas()
-        if df.empty:
+        df_pecas = buscar_pecas_usadas()
+        if df_pecas.empty:
             st.info("Nenhuma peça vinculada a manutenções ainda.")
-            return
+        else:
+            tabela_pecas = pd.DataFrame({
+                "Data": pd.to_datetime(df_pecas["data_manutencao"]).dt.strftime("%d/%m/%Y"),
+                "Carro": [nome_carro(r) for r in df_pecas.to_dict("records")],
+                "Serviço": df_pecas["tipo"],
+                "Peça": df_pecas["nome"],
+                "Marca": df_pecas["marca_peca"].fillna("—"),
+                "Qtd": df_pecas["quantidade"].astype(float),
+                "Valor unit.": df_pecas["valor_unitario"].astype(float),
+                "Subtotal": (
+                    df_pecas["quantidade"].astype(float)
+                    * df_pecas["valor_unitario"].astype(float)
+                ),
+            })
+            st.dataframe(
+                tabela_pecas,
+                hide_index=True,
+                use_container_width=True,
+                column_config={
+                    "Qtd": st.column_config.NumberColumn(format="%.2f"),
+                    "Valor unit.": st.column_config.NumberColumn(format="R$ %.2f"),
+                    "Subtotal": st.column_config.NumberColumn(format="R$ %.2f"),
+                },
+            )
 
-        tabela = pd.DataFrame({
-            "Data": pd.to_datetime(df["data_manutencao"]).dt.strftime("%d/%m/%Y"),
-            "Carro": [nome_carro(r) for r in df.to_dict("records")],
-            "Serviço": df["tipo"],
-            "Peça": df["nome"],
-            "Marca": df["marca_peca"].fillna("—"),
-            "Qtd": df["quantidade"].astype(float),
-            "Valor unit.": df["valor_unitario"].astype(float),
-            "Subtotal": (df["quantidade"].astype(float) * df["valor_unitario"].astype(float)),
-        })
-        st.dataframe(
-            tabela,
-            hide_index=True,
-            use_container_width=True,
-            column_config={
-                "Valor unit.": st.column_config.NumberColumn(format="R$ %.2f"),
-                "Subtotal": st.column_config.NumberColumn(format="R$ %.2f"),
-            },
-        )
-        st.markdown(
-            f'<div class="total">Total em peças: <b>{brl(tabela["Subtotal"].sum())}</b></div>',
-            unsafe_allow_html=True,
-        )
 
-
-# ---------- Barra superior e menu ----------
-
-st.session_state.setdefault("pagina", "visao")
-
-ITENS_MENU = [
-    ("visao", "Visão Geral"),
-    ("carros", "Meus Carros"),
-    ("historico", "Histórico"),
-    ("despesas", "Despesas"),
-    ("lembretes", "Lembretes"),
-    ("pecas", "Peças"),
-]
-ATIVO_NO_MENU = {
-    "visao": "visao",
-    "nova_manutencao": "visao",
-    "carros": "carros",
-    "cadastrar_carro": "carros",
-    "historico": "historico",
-    "despesas": "despesas",
-    "lembretes": "lembretes",
-    "pecas": "pecas",
-}
-
-n1, n2 = st.columns([6, 1], vertical_alignment="center")
-n1.markdown('<div class="marca">🚗 AutoManutenção</div>', unsafe_allow_html=True)
-n2.markdown('<div class="avatar">U</div>', unsafe_allow_html=True)
-st.markdown('<div class="separador"></div>', unsafe_allow_html=True)
-
-pagina = st.session_state["pagina"]
-ativo = ATIVO_NO_MENU.get(pagina, "visao")
-
-menu = st.columns(len(ITENS_MENU))
-for coluna, (chave, rotulo) in zip(menu, ITENS_MENU):
-    coluna.button(
-        rotulo,
-        key=f"menu_{chave}",
-        type="primary" if ativo == chave else "secondary",
-        on_click=ir,
-        args=(chave,),
-        use_container_width=True,
-    )
-
-st.write("")
+# ---------- Navegação ----------
 
 PAGINAS = {
     "visao": pagina_visao,
@@ -917,4 +893,20 @@ PAGINAS = {
     "lembretes": pagina_lembretes,
     "pecas": pagina_pecas,
 }
-PAGINAS.get(pagina, pagina_visao)()
+
+if "pagina" not in st.session_state:
+    st.session_state["pagina"] = "visao"
+
+topo = st.columns([2.2, 1.1, 1.1, 1.1, 1.1, 1.1, 1.1, 0.7], vertical_alignment="center")
+topo[0].markdown('<div class="marca">🚗 AutoManutenção</div>', unsafe_allow_html=True)
+topo[1].button("Visão Geral", on_click=ir, args=("visao",), use_container_width=True)
+topo[2].button("Carros", on_click=ir, args=("carros",), use_container_width=True)
+topo[3].button("Histórico", on_click=ir, args=("historico",), use_container_width=True)
+topo[4].button("Despesas", on_click=ir, args=("despesas",), use_container_width=True)
+topo[5].button("Lembretes", on_click=ir, args=("lembretes",), use_container_width=True)
+topo[6].button("Peças", on_click=ir, args=("pecas",), use_container_width=True)
+topo[7].markdown('<div class="avatar">A</div>', unsafe_allow_html=True)
+st.markdown('<div class="separador"></div>', unsafe_allow_html=True)
+
+pagina_atual = st.session_state.get("pagina", "visao")
+PAGINAS.get(pagina_atual, pagina_visao)()

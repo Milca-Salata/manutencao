@@ -1,48 +1,55 @@
 import os
+from pathlib import Path
+
 import streamlit as st
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL
 
 
 def _ler_config_banco():
-    """Lê config do banco: st.secrets ou variáveis de ambiente."""
-    # 1) Streamlit secrets (local / Render com secrets.toml)
-    try:
-        if "database" in st.secrets:
-            cfg = st.secrets["database"]
-            return {
-                "host": cfg["host"],
-                "port": int(cfg.get("port", 3306)),
-                "username": cfg["username"],
-                "password": cfg["password"],
-                "database": cfg["database"],
-                "ssl": str(cfg.get("ssl", "true")).lower() in ("1", "true", "yes"),
-            }
-    except Exception:
-        pass
+    # 1. Tenta ler das variáveis de ambiente do Render
+    # Aceita tanto DB_USERNAME/DB_DATABASE quanto DB_USER/DB_NAME
+    host = os.getenv("DB_HOST")
+    if host:
+        username = os.getenv("DB_USERNAME") or os.getenv("DB_USER") or ""
+        password = os.getenv("DB_PASSWORD") or ""
+        port = int(os.getenv("DB_PORT", "3306"))
+        database = os.getenv("DB_DATABASE") or os.getenv("DB_NAME") or ""
+        return {
+            "username": username,
+            "password": password,
+            "host": host,
+            "port": port,
+            "database": database,
+        }
 
-    # 2) Variáveis de ambiente (Render / Docker / etc.)
-    host = os.environ.get("DB_HOST")
-    if not host:
-        raise RuntimeError(
-            "Configuração do banco não encontrada. "
-            "Defina st.secrets['database'] ou as variáveis "
-            "DB_HOST, DB_USER, DB_PASSWORD, DB_NAME (e opcionalmente DB_PORT, DB_SSL)."
-        )
+    # 2. Fallback para st.secrets em desenvolvimento local
+    caminhos_secrets = [
+        Path.home() / ".streamlit" / "secrets.toml",
+        Path.cwd() / ".streamlit" / "secrets.toml",
+    ]
+    if any(p.is_file() for p in caminhos_secrets) and "database" in st.secrets:
+        config = st.secrets["database"]
+        return {
+            "username": config.get("username") or config.get("user") or "",
+            "password": config["password"],
+            "host": config["host"],
+            "port": int(config.get("port", 3306)),
+            "database": config.get("database") or config.get("dbname") or "",
+        }
 
-    return {
-        "host": host,
-        "port": int(os.environ.get("DB_PORT", "3306")),
-        "username": os.environ["DB_USER"],
-        "password": os.environ["DB_PASSWORD"],
-        "database": os.environ["DB_NAME"],
-        "ssl": os.environ.get("DB_SSL", "true").lower() in ("1", "true", "yes"),
-    }
+    raise RuntimeError(
+        "Configuração do banco não encontrada. No Render, vá em Environment e "
+        "adicione: DB_HOST, DB_PORT, DB_USERNAME, DB_PASSWORD e DB_DATABASE."
+    )
 
 
 @st.cache_resource
 def conectar():
     config = _ler_config_banco()
+    ssl_verify = (
+        os.getenv("DB_SSL_VERIFY") or os.getenv("DB_SSL") or "true"
+    ).lower() in ("1", "true", "yes")
 
     url = URL.create(
         "mysql+mysqlconnector",
@@ -55,12 +62,9 @@ def conectar():
     )
 
     connect_args = {"connect_timeout": 30}
-    if config["ssl"]:
+    if ssl_verify:
         connect_args["ssl_verify_cert"] = True
         connect_args["ssl_verify_identity"] = True
-    else:
-        # Alguns provedores usam SSL sem verificação estrita de identidade
-        connect_args["ssl_disabled"] = False
 
     return create_engine(
         url,
