@@ -200,7 +200,7 @@ def resumo():
 
 
 @st.cache_data(ttl=60)
-def buscar_manutencoes(veiculo_id=None, de=None, ate=None):
+def buscar_manutencoes(veiculo_id=None, de=None, ate=None, limite=None):
     sql = """
         SELECT m.data_manutencao, m.quilometragem, m.tipo, m.descricao,
                m.oficina, m.valor_mao_obra, v.apelido, v.marca, v.modelo
@@ -219,6 +219,9 @@ def buscar_manutencoes(veiculo_id=None, de=None, ate=None):
         sql += " AND m.data_manutencao <= :ate"
         params["ate"] = ate
     sql += " ORDER BY m.data_manutencao DESC, m.quilometragem DESC"
+    if limite:
+        sql += " LIMIT :lim"
+        params["lim"] = int(limite)
     with conectar().connect() as conn:
         return pd.read_sql(text(sql), conn, params=params)
 
@@ -400,24 +403,49 @@ def pagina_visao():
     veiculos = buscar_veiculos()
     ids = [None] + [v["id"] for v in veiculos]
     nomes = {v["id"]: nome_carro(v) for v in veiculos}
+    anos = [None] + anos_disponiveis()
 
     f1, f2, f3 = st.columns([3, 2, 1.3])
-    f1.selectbox("Filtrar por carro", ids,
-                 format_func=lambda i: "Todos os carros" if i is None else nomes[i],
-                 key="filtro_carro_dash")
-    f2.selectbox("Mês", range(13), index=date.today().month,
-                 format_func=lambda i: MESES[i], key="filtro_mes_dash")
-    f3.selectbox("Ano", anos_disponiveis(), key="filtro_ano_dash")
+    carro = f1.selectbox(
+        "Filtrar por carro",
+        ids,
+        index=0,
+        format_func=lambda i: "Todos os carros" if i is None else nomes[i],
+        key="filtro_carro_dash",
+    )
+    mes = f2.selectbox(
+        "Mês",
+        range(13),
+        index=0,
+        format_func=lambda i: "Nenhum" if i == 0 else MESES[i],
+        key="filtro_mes_dash",
+    )
+    ano = f3.selectbox(
+        "Ano",
+        anos,
+        index=0,
+        format_func=lambda a: "Nenhum" if a is None else str(a),
+        key="filtro_ano_dash",
+    )
 
-    carro = st.session_state.get("filtro_carro_dash")
-    mes = st.session_state.get("filtro_mes_dash", date.today().month)
-    ano = st.session_state.get("filtro_ano_dash", date.today().year)
-    de, ate = intervalo(ano, mes)
+    if carro is None and mes == 0 and ano is None:
+        st.markdown('<div class="subtitulo">Últimas 5 manutenções</div>', unsafe_allow_html=True)
+        df = buscar_manutencoes(limite=5)
+    elif mes != 0:
+        ano_ref = ano if ano is not None else date.today().year
+        de, ate = intervalo(ano_ref, mes)
+        st.markdown('<div class="subtitulo">Manutenções do mês</div>', unsafe_allow_html=True)
+        df = buscar_manutencoes(veiculo_id=carro, de=de, ate=ate)
+    elif ano is not None:
+        de, ate = intervalo(ano, 0)
+        st.markdown('<div class="subtitulo">Manutenções do ano</div>', unsafe_allow_html=True)
+        df = buscar_manutencoes(veiculo_id=carro, de=de, ate=ate)
+    else:
+        st.markdown('<div class="subtitulo">Manutenções do veículo</div>', unsafe_allow_html=True)
+        df = buscar_manutencoes(veiculo_id=carro)
 
-    st.markdown('<div class="subtitulo">Manutenções recentes</div>', unsafe_allow_html=True)
-    df = buscar_manutencoes(veiculo_id=carro, de=de, ate=ate)
     if df.empty:
-        st.info("Nenhuma manutenção neste período.")
+        st.info("Nenhuma manutenção encontrada.")
     else:
         mostrar_tabela(df)
 
